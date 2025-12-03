@@ -167,6 +167,16 @@ class TransformerLM(nn.Module):
             x = block(x)
         out = self.vocab_proj(self.norm(x))
         return out
+    def generate(self, input_ids, max_new_tokens, end_token_id=None):
+        x = input_ids
+        for step in range(max_new_tokens):
+            logits = self(x)
+            probs = softmax(logits[:, -1, :], dim=-1)
+            next_token = torch.argmax(probs, dim=-1, keepdim=True)
+            x = torch.cat([x, next_token], dim=-1)
+            if next_token == end_token_id:
+                break
+        return x
         
         
         
