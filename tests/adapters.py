@@ -8,8 +8,9 @@ import numpy.typing as npt
 import torch
 from jaxtyping import Bool, Float, Int
 from torch import Tensor
-
-
+from cs336_basics.transformer import Linear, Embedding, RMSNorm, SwiGlu, RotaryPositionalEmbedding, softmax, scaled_dot_product_attention, MHA, TransformerBlock, TransformerLM
+from cs336_basics.train_utils import cross_entropy, AdamW, learning_rate_schedule, gradient_clipping, load_checkpoint, save_checkpoint
+from cs336_basics.data import data_loading
 def run_linear(
     d_in: int,
     d_out: int,
@@ -28,9 +29,9 @@ def run_linear(
     Returns:
         Float[Tensor, "... d_out"]: The transformed output of your linear module.
     """
-
-    raise NotImplementedError
-
+    linear = Linear(in_features=d_in, out_features=d_out, dtype=in_features.dtype)
+    linear.load_state_dict({'weight': weights})
+    return linear(in_features)
 
 def run_embedding(
     vocab_size: int,
@@ -50,9 +51,9 @@ def run_embedding(
     Returns:
         Float[Tensor, "... d_model"]: Batch of embeddings returned by your Embedding layer.
     """
-
-    raise NotImplementedError
-
+    embedding = Embedding(vocab_size, d_model)
+    embedding.load_state_dict({'embedding':weights})
+    return embedding(token_ids)
 
 def run_swiglu(
     d_model: int,
@@ -83,7 +84,14 @@ def run_swiglu(
     # swiglu.w1.weight.data = w1_weight
     # swiglu.w2.weight.data = w2_weight
     # swiglu.w3.weight.data = w3_weight
-    raise NotImplementedError
+    states = {
+        'up1.weight': w1_weight,
+        'up2.weight': w3_weight,
+        'down.weight': w2_weight,
+    }
+    sg = SwiGlu(d_model, d_ff, dtype=in_features.dtype)
+    sg.load_state_dict(states)
+    return sg(in_features)
 
 
 def run_scaled_dot_product_attention(
@@ -104,7 +112,7 @@ def run_scaled_dot_product_attention(
     Returns:
         Float[Tensor, " ... queries d_v"]: Output of SDPA
     """
-    raise NotImplementedError
+    return scaled_dot_product_attention(Q,K,V,mask)
 
 
 def run_multihead_self_attention(
@@ -138,7 +146,14 @@ def run_multihead_self_attention(
         Float[Tensor, " ... sequence_length d_out"]: Tensor with the output of running your optimized, batched multi-headed attention
         implementation with the given QKV projection weights and input features.
     """
-    raise NotImplementedError
+    mha = MHA(d_model, num_heads)
+    qkv_weight = torch.cat([q_proj_weight,k_proj_weight,v_proj_weight],dim=0)
+    states = {
+        'qkv_proj.weight': qkv_weight,
+        'out_proj.weight': o_proj_weight
+    }
+    mha.load_state_dict(states)
+    return mha(in_features)
 
 
 def run_multihead_self_attention_with_rope(
@@ -178,7 +193,14 @@ def run_multihead_self_attention_with_rope(
         Float[Tensor, " ... sequence_length d_out"]: Tensor with the output of running your optimized, batched multi-headed attention
         implementation with the given QKV projection weights and input features.
     """
-    raise NotImplementedError
+    mha = MHA(d_model, num_heads, use_rope=True, theta=theta, max_seq_len=max_seq_len)
+    qkv_weight = torch.cat([q_proj_weight,k_proj_weight,v_proj_weight],dim=0)
+    states = {
+        'qkv_proj.weight': qkv_weight,
+        'out_proj.weight': o_proj_weight
+    }
+    mha.load_state_dict(states)
+    return mha(in_features,token_positions)
 
 
 def run_rope(
@@ -200,9 +222,9 @@ def run_rope(
     Returns:
         Float[Tensor, " ... sequence_length d_k"]: Tensor with RoPEd input.
     """
-    raise NotImplementedError
-
-
+    rope_emb = RotaryPositionalEmbedding(d_k = d_k, theta = theta, max_seq_len = max_seq_len)
+    return rope_emb(in_query_or_key, token_positions)
+    
 def run_transformer_block(
     d_model: int,
     num_heads: int,
@@ -273,8 +295,18 @@ def run_transformer_block(
         Float[Tensor, "batch sequence_length d_model"] Tensor with the output of
         running the Transformer block on the input features while using RoPE.
     """
-    raise NotImplementedError
-
+    block = TransformerBlock(d_model=d_model, num_heads=num_heads, d_ff=d_ff, theta=theta, max_seq_len=max_seq_len)
+    states = {
+        "norm1.gamma": weights['ln1.weight'],
+        "norm2.gamma": weights['ln2.weight'],
+        "mha.qkv_proj.weight": torch.cat([weights['attn.q_proj.weight'], weights['attn.k_proj.weight'], weights['attn.v_proj.weight']], dim=0),
+        "mha.out_proj.weight": weights['attn.output_proj.weight'],
+        "ffn.up1.weight": weights['ffn.w1.weight'],
+        "ffn.up2.weight": weights['ffn.w3.weight'],
+        "ffn.down.weight": weights['ffn.w2.weight'],
+    }
+    block.load_state_dict(states)
+    return block(in_features)
 
 def run_transformer_lm(
     vocab_size: int,
@@ -355,8 +387,22 @@ def run_transformer_lm(
         Float[Tensor, "batch_size sequence_length vocab_size"]: Tensor with the predicted unnormalized
         next-word distribution for each token.
     """
-    raise NotImplementedError
-
+    model = TransformerLM(vocab_size, context_length, rope_theta, num_layers, d_model, d_ff, num_heads)
+    states = {
+        "embedding.embedding": weights["token_embeddings.weight"],
+        "norm.gamma": weights["ln_final.weight"],
+        "vocab_proj.weight": weights["lm_head.weight"]
+    }
+    for l in range(num_layers):
+        states[f"layers.{l}.norm1.gamma"]=weights[f'layers.{l}.ln1.weight']
+        states[f"layers.{l}.norm2.gamma"]=weights[f'layers.{l}.ln2.weight']
+        states[f"layers.{l}.mha.qkv_proj.weight"]=torch.cat([weights[f'layers.{l}.attn.q_proj.weight'], weights[f'layers.{l}.attn.k_proj.weight'],weights[f'layers.{l}.attn.v_proj.weight']], dim=0)
+        states[f"layers.{l}.mha.out_proj.weight"]=weights[f'layers.{l}.attn.output_proj.weight']
+        states[f"layers.{l}.ffn.up1.weight"]= weights[f"layers.{l}.ffn.w1.weight"]
+        states[f"layers.{l}.ffn.up2.weight"] = weights[f"layers.{l}.ffn.w3.weight"]
+        states[f"layers.{l}.ffn.down.weight"] = weights[f"layers.{l}.ffn.w2.weight"]
+    model.load_state_dict(states)
+    return model(in_indices)
 
 def run_rmsnorm(
     d_model: int,
@@ -378,7 +424,9 @@ def run_rmsnorm(
         Float[Tensor,"... d_model"]: Tensor of with the same shape as `in_features` with the output of running
         RMSNorm of the `in_features`.
     """
-    raise NotImplementedError
+    rmsLayer = RMSNorm(d_model, eps, dtype=in_features.dtype)
+    rmsLayer.load_state_dict({'gamma':weights})
+    return rmsLayer(in_features)
 
 
 def run_silu(in_features: Float[Tensor, " ..."]) -> Float[Tensor, " ..."]:
@@ -392,7 +440,7 @@ def run_silu(in_features: Float[Tensor, " ..."]) -> Float[Tensor, " ..."]:
         Float[Tensor,"..."]: of with the same shape as `in_features` with the output of applying
         SiLU to each element.
     """
-    raise NotImplementedError
+    return in_features * torch.sigmoid(in_features)
 
 
 def run_get_batch(
@@ -415,7 +463,7 @@ def run_get_batch(
         is the sampled input sequences, and the second tuple item is the corresponding
         language modeling labels.
     """
-    raise NotImplementedError
+    return data_loading(dataset, batch_size=batch_size, context_length=context_length, device=device)
 
 
 def run_softmax(in_features: Float[Tensor, " ..."], dim: int) -> Float[Tensor, " ..."]:
@@ -431,7 +479,7 @@ def run_softmax(in_features: Float[Tensor, " ..."], dim: int) -> Float[Tensor, "
         Float[Tensor, "..."]: Tensor of with the same shape as `in_features` with the output of
         softmax normalizing the specified `dim`.
     """
-    raise NotImplementedError
+    return softmax(in_features, dim)
 
 
 def run_cross_entropy(
@@ -449,7 +497,7 @@ def run_cross_entropy(
     Returns:
         Float[Tensor, ""]: The average cross-entropy loss across examples.
     """
-    raise NotImplementedError
+    return cross_entropy(inputs, targets)
 
 
 def run_gradient_clipping(parameters: Iterable[torch.nn.Parameter], max_l2_norm: float) -> None:
@@ -461,14 +509,14 @@ def run_gradient_clipping(parameters: Iterable[torch.nn.Parameter], max_l2_norm:
 
     The gradients of the parameters (parameter.grad) should be modified in-place.
     """
-    raise NotImplementedError
+    return gradient_clipping(parameters, max_l2_norm)
 
 
 def get_adamw_cls() -> Any:
     """
     Returns a torch.optim.Optimizer that implements AdamW.
     """
-    raise NotImplementedError
+    return AdamW
 
 
 def run_get_lr_cosine_schedule(
@@ -496,7 +544,7 @@ def run_get_lr_cosine_schedule(
     Returns:
         Learning rate at the given iteration under the specified schedule.
     """
-    raise NotImplementedError
+    return learning_rate_schedule(it, max_learning_rate, min_learning_rate, warmup_iters, cosine_cycle_iters)
 
 
 def run_save_checkpoint(
@@ -515,7 +563,7 @@ def run_save_checkpoint(
             we've completed.
         out (str | os.PathLike | BinaryIO | IO[bytes]): Path or file-like object to serialize the model, optimizer, and iteration to.
     """
-    raise NotImplementedError
+    save_checkpoint(model, optimizer, iteration, out)
 
 
 def run_load_checkpoint(
@@ -536,9 +584,11 @@ def run_load_checkpoint(
     Returns:
         int: the previously-serialized number of iterations.
     """
-    raise NotImplementedError
+    model, optimizer, iteration = load_checkpoint(src, model, optimizer)
+    return iteration
 
 
+from cs336_basics.tokenizer import tokenizer
 def get_tokenizer(
     vocab: dict[int, bytes],
     merges: list[tuple[bytes, bytes]],
@@ -559,9 +609,10 @@ def get_tokenizer(
     Returns:
         A BPE tokenizer that uses the provided vocab, merges, and special tokens.
     """
-    raise NotImplementedError
+    return tokenizer(vocab, merges, special_tokens)
 
 
+from cs336_basics.train_bpe import train_bpe
 def run_train_bpe(
     input_path: str | os.PathLike,
     vocab_size: int,
@@ -589,4 +640,5 @@ def run_train_bpe(
                 representing that <token1> was merged with <token2>.
                 Merges are ordered by order of creation.
     """
-    raise NotImplementedError
+    return train_bpe(input_path, vocab_size, special_tokens)
+    

@@ -1,0 +1,183 @@
+import os
+import regex as re
+import multiprocessing
+from typing import BinaryIO
+from collections import Counter
+from typing import Tuple
+
+def find_chunk_boundaries(
+    file: BinaryIO, 
+    desired_num_chunks: int, 
+    split_special_token: bytes
+) -> list[int]:
+    """
+    Chunk the file into parts that can be counted independently.
+    May return fewer chunks if the boundaries end up overlapping.
+    """
+    assert isinstance(split_special_token, bytes), (
+        "Must represent special token as a bytestring"
+    )
+
+    # Get total file size in bytes
+    file.seek(0, os.SEEK_END)
+    file_size = file.tell()
+    file.seek(0)
+
+    chunk_size = file_size // desired_num_chunks
+
+    # Initial guesses for chunk boundary locations, uniformly spaced
+    # Chunks start on previous index, don't include last index
+    chunk_boundaries = [i * chunk_size for i in range(desired_num_chunks + 1)]
+    chunk_boundaries[-1] = file_size
+
+    mini_chunk_size = 4096  # Read ahead by 4k bytes at a time
+
+    for bi in range(1, len(chunk_boundaries) - 1):
+        initial_position = chunk_boundaries[bi]
+        file.seek(initial_position)  # Start at boundary guess
+        while True:
+            mini_chunk = file.read(mini_chunk_size)  # Read a mini chunk
+
+            # If EOF, this boundary should be at the end of the file
+            if mini_chunk == b"":
+                chunk_boundaries[bi] = file_size
+                break
+
+            # Find the special token in the mini chunk
+            found_at = mini_chunk.find(split_special_token)
+            if found_at != -1:
+                chunk_boundaries[bi] = initial_position + found_at
+                break
+            initial_position += mini_chunk_size
+
+    # Make sure all boundaries are unique, but might be fewer than desired_num_chunks
+    return sorted(set(chunk_boundaries))
+
+def split_bytes(obj,encoding="utf-8", special_tokens=None):
+    """
+    接受 str 或 bytes，返回每个单字节的 bytes 元组。
+    """
+    if isinstance(obj, str):
+        b = obj.encode(encoding)
+    elif isinstance(obj, bytes):
+        b = obj
+    else:
+        raise TypeError("obj 必须是 str 或 bytes")
+    if special_tokens and b.decode('utf-8') in special_tokens:
+        return (b,)
+    return tuple(b[i:i+1] for i in range(len(b)))
+        
+def pairs(tokens):
+    return [(tokens[i], tokens[i+1]) for i in range(len(tokens)-1)]
+
+def process_chunk(input_path: str,
+                  start: int,
+                  end: int,
+                  special_tokens: list[str],) -> dict[str, int]:
+    with open(input_path, 'rb') as f:
+        f.seek(start)
+        chunk = f.read(end - start).decode("utf-8", errors="replace")
+    # 利用special token对文章进行分块
+    if special_tokens is not None:
+        escaped = [re.escape(t) for t in special_tokens]       
+        delimiter_pat = re.compile('|'.join(escaped))
+        segments = re.split(delimiter_pat, chunk)  
+    else:
+        segments = [chunk]
+    PAT = r"""'(?:[sdmt]|ll|ve|re)| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+"""
+    pat = re.compile(PAT)
+    slices = []
+    for seg in segments:
+        if not seg:               # split 会产生空串，跳过
+            continue
+        slices.extend(pat.findall(seg))
+    return dict(Counter(slices)) 
+
+def pre_tokenize(input_path: str, num_process: int=1, special_tokens: list[str]=None) -> dict[tuple, int]:
+    with open(input_path,'rb') as f:
+        boundaries = find_chunk_boundaries(
+        f, num_process, "<|endoftext|>".encode("utf-8"))
+    with multiprocessing.Pool(processes=num_process) as pool:
+        works = [(input_path,start,end,special_tokens) for start, end in zip(boundaries[:-1], boundaries[1:])]
+        chunk_word_freqs = pool.starmap(process_chunk, works)
+    word_freqs = {}
+    for result in chunk_word_freqs:
+        for key, value in result.items():
+            split_word = split_bytes(key,special_tokens=special_tokens)
+            word_freqs[split_word] = word_freqs.get(split_word,0) + result[key] # {(b,i,g):10, ...}
+    return word_freqs
+
+def merge_pair(seq: Tuple[bytes, ...], sub: Tuple[bytes, ...]) -> Tuple[bytes, ...]:
+    i = 0
+    L_seq = len(seq)
+    out = []
+    byte_sub = sub[0] + sub[1]
+    byte_seq = b''.join(seq)
+    is_change = 0 
+    if byte_sub not in byte_seq:
+        return seq, is_change
+        
+    while i < L_seq - 1:
+        bp = seq[i], seq[i+1]
+        if bp == sub:
+            is_change=1
+            out.append(byte_sub)
+            i = i + 2 
+        else:
+            out.append(seq[i])
+            i = i + 1
+    if  i == L_seq - 1:
+        out.append(seq[-1])
+    return tuple(out), is_change
+
+def train_bpe(input_path: str, vocab_size: int, special_tokens: list[str]=None):
+    # vacab init
+    vocab = {}
+    if special_tokens is not None:
+        for st in special_tokens:
+            vocab[len(vocab)] = st.encode('utf-8')
+    for i in range(256):
+        vocab[len(vocab)] = bytes([i])
+    merges = []
+    # pre-tokenization
+    word_freqs = pre_tokenize(input_path, num_process=32, special_tokens=special_tokens)
+    # 进行合并
+    bp_freqs = {}
+    for word, freq in word_freqs.items():
+        l = len(word)
+        for i in range(l-1):
+            bp = word[i],word[i+1]
+            bp_freqs[bp] = bp_freqs.get(bp,0) + freq
+    while True:
+        ## 选取频度最大的字节对进行合并，如果最大频度的字节对不止一个，则选择字典序更高的字节对进行合并
+        max_freq = max(bp_freqs.values())
+        candidates = [bp for bp, f in bp_freqs.items() if f == max_freq]
+        # 平局处理：根据 splits[bp] = (left, right)
+        # 先比较 left 的字典序，若相同再比较 right 的字典序；取整体最大的那个
+        bp_to_merge = max(candidates)
+        ## 在vocab中添加新的token，merges中添加合并的两个token
+        vocab[len(vocab)] = b''.join(bp_to_merge)
+        merges.append(bp_to_merge)
+        ## 更新原有的预分词元组
+        word_to_update = {}
+        for word in list(word_freqs):
+            merged, ischange = merge_pair(word, bp_to_merge)
+            if ischange:
+                word_to_update[word] = merged
+        for word, updated_word in word_to_update.items():
+            freq = word_freqs[updated_word] = word_freqs.pop(word)
+            before = Counter(pairs(word))
+            after  = Counter(pairs(updated_word))
+            bps_to_add = after - before
+            bps_to_minus = before - after
+            for bp, c in bps_to_add.items():
+                bp_freqs[bp] = bp_freqs.get(bp, 0) + c * freq
+            for bp, c in bps_to_minus.items():
+                bp_freqs[bp] = bp_freqs.get(bp, 0) - c * freq
+        if len(vocab) >= vocab_size:
+            break
+    return vocab, merges
+
+
+
+    

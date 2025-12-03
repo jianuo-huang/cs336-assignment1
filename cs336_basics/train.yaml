@@ -1,0 +1,43 @@
+# 系统全局配置
+system:
+  project_name: "tinystory"
+  use_wandb: true
+  resume: true
+  resume_path: "/home/huangjianuo-20250903/assignment1-basics/cs336_basics/train/step_11500.pkl"
+  seed: 1234
+  device: "cuda:4"
+  out_dir: ./train
+  log_interval: 10
+  eval_interval: 100
+  save_interval: 500
+
+# 模型配置
+model: 
+  vocab_size: 10000
+  context_length: 256
+  theta: 10000
+  num_layers: 4
+  num_heads: 16
+  d_model: 512
+  d_ff: 1344  
+
+optimizer:
+  lr: 0.001
+  weight_decay: 0.01
+  betas: [0.9, 0.95]
+  eps: 0.000001
+
+train:
+  data_path: "./train.bin" 
+  meta_path: "./train.json"
+  iters: 10001
+  batch_size: 64
+  context_length: 256
+
+valid:
+  data_path: "./valid.bin"
+  meta_path: "./valid.json"
+  batch_size: 64
+  context_length: 256
+
+
