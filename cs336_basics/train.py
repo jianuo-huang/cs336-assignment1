@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from cs336_basics.transformer import TransformerLM
-from cs336_basics.train_utils import AdamW, cross_entropy, save_checkpoint, load_checkpoint
+from cs336_basics.train_utils import AdamW, cross_entropy, save_checkpoint, load_checkpoint, learning_rate_schedule
 from cs336_basics.data import train_data_loading, valid_data_loading,load_data_from_path
 import numpy as np
 import numpy.typing as npt
@@ -37,7 +37,7 @@ class TrainConfig:
 
 def train(train_data: npt.NDArray, valid_data: npt.NDArray, 
           config: dict, model_config: ModelConfig, optim_config: OptimConfig, 
-          train_config: TrainConfig, valid_config, system_config):
+          train_config: TrainConfig, valid_config, lr_scheduler_config, system_config):
     
     use_wandb = system_config['use_wandb']
     if use_wandb:
@@ -69,6 +69,11 @@ def train(train_data: npt.NDArray, valid_data: npt.NDArray,
     
     model.train()
     for i in range(start_iteration, start_iteration+iters):
+        if lr_scheduler_config['type'] != 'constant':
+            lr = learning_rate_schedule(i, **lr_scheduler_config)
+            for param_group in optimizer.param_groups:
+                param_group['lr'] = lr
+            
         optimizer.zero_grad()
         input_ids, labels = train_data_loading(train_data, bs, context_len, device)
         logits = model(input_ids) # B S vocab_size
@@ -84,7 +89,7 @@ def train(train_data: npt.NDArray, valid_data: npt.NDArray,
                 if use_wandb:
                     wandb.log({
                         "train/loss": train_loss,
-                        "train/lr": optim_config['lr'],
+                        "train/lr": optimizer.param_groups[0]['lr'],
                     },
                     step=i
                     )
@@ -132,10 +137,11 @@ def main(config_path):
     optim_config = config['optimizer']
     system_config = config['system']
     valid_config = config['valid']
+    lr_scheduler_config = config['lr_scheduler']
     # 构造data
     train_data = load_data_from_path(train_config['data_path'], train_config['meta_path'])
     valid_data = load_data_from_path(valid_config['data_path'], valid_config['meta_path'])
-    train(train_data, valid_data, config, model_config, optim_config, train_config, valid_config,system_config=system_config)
+    train(train_data, valid_data, config, model_config, optim_config, train_config, valid_config, lr_scheduler_config, system_config=system_config)
 
 if __name__ == "__main__":
     main("/home/huangjianuo-20250903/assignment1-basics/cs336_basics/train.yaml")

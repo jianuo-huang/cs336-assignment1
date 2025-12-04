@@ -2,14 +2,14 @@
 system:
   project_name: "tinystory"
   use_wandb: true
-  resume: true
+  resume: false
   resume_path: "/home/huangjianuo-20250903/assignment1-basics/cs336_basics/train/step_11500.pkl"
   seed: 1234
-  device: "cuda:4"
+  device: "cuda:3"
   out_dir: ./train
-  log_interval: 10
-  eval_interval: 100
-  save_interval: 500
+  log_interval: 5
+  eval_interval: 50
+  save_interval: 1000
 
 # 模型配置
 model: 
@@ -27,16 +27,23 @@ optimizer:
   betas: [0.9, 0.95]
   eps: 0.000001
 
+lr_scheduler:
+  type: "cosine_decay"
+  lr_max: 0.001
+  lr_min: 0.0001
+  T_warm: 100
+  T_cos: 10000
+
 train:
-  data_path: "./train.bin" 
-  meta_path: "./train.json"
+  data_path: "/home/huangjianuo-20250903/assignment1-basics/data/TinyStoriesV2-GPT4/train.bin" 
+  meta_path: "/home/huangjianuo-20250903/assignment1-basics/data/TinyStoriesV2-GPT4/train.json"
   iters: 10001
-  batch_size: 64
+  batch_size: 128
   context_length: 256
 
 valid:
-  data_path: "./valid.bin"
-  meta_path: "./valid.json"
+  data_path: "/home/huangjianuo-20250903/assignment1-basics/data/TinyStoriesV2-GPT4/valid.bin" 
+  meta_path: "/home/huangjianuo-20250903/assignment1-basics/data/TinyStoriesV2-GPT4/valid.json"
   batch_size: 64
   context_length: 256
 

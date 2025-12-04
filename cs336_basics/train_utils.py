@@ -14,7 +14,7 @@ def cross_entropy(logits, targets):
     lop_p = logits_targets - m - log_exp_sum
     return -lop_p.mean()
 
-def learning_rate_schedule(t, lr_max, lr_min, T_warm, T_cos):
+def learning_rate_schedule(t, lr_max, lr_min, T_warm, T_cos, **kwargs):
     if t<T_warm:
         lr = t / T_warm * lr_max
     elif T_warm<=t and t <= T_cos:
