@@ -141,7 +141,7 @@ def main(config_path):
     # 构造data
     train_data = load_data_from_path(train_config['data_path'], train_config['meta_path'])
     valid_data = load_data_from_path(valid_config['data_path'], valid_config['meta_path'])
-    train(train_data, valid_data, config, model_config, optim_config, train_config, valid_config, lr_scheduler_config, system_config=system_config)
+    train(torch.from_numpy(train_data), valid_data, config, model_config, optim_config, train_config, valid_config, lr_scheduler_config, system_config=system_config)
 
 if __name__ == "__main__":
     main("/home/huangjianuo-20250903/assignment1-basics/cs336_basics/train.yaml")

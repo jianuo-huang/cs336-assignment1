@@ -3,14 +3,18 @@ import torch
 import random
 import numpy as np
 def train_data_loading(x, batch_size, context_length, device):
-    input_ids = torch.empty(batch_size, context_length, device=device)
-    labels = torch.empty(batch_size, context_length, device=device)
+    input_ids = []
+    labels = []
+    if not isinstance(x, torch.Tensor):
+        x = torch.from_numpy(x)
     for i in range(batch_size):
-        s = random.randint(0, x.size-context_length-1)
+        s = random.randint(0, x.shape[0]-context_length-1)
         e = s + context_length 
-        input_ids[i] = torch.tensor(x[s:e], device=device)
-        labels[i] = torch.tensor(x[s+1:e+1], device=device)
-    return input_ids.long(), labels.long()
+        input_ids.append(x[s:e])
+        labels.append(x[s+1:e+1])
+    input_ids = torch.stack(input_ids, dim=0).to(device, dtype=torch.long, non_blocking=True)
+    labels = torch.stack(labels, dim=0).to(device, dtype=torch.long, non_blocking=True)
+    return input_ids, labels
 
 def valid_data_loading(x, batch_size, context_length, offset, device):
     mini_batch_size = batch_size * context_length
@@ -19,7 +23,7 @@ def valid_data_loading(x, batch_size, context_length, offset, device):
     return input_ids.long(), labels.long()
 
 def load_data_from_path(data_path, meta_path):
-    with open(meta_path, "r", encoding="utf-8") as f:
+    with open(meta_path, "c", encoding="utf-8") as f:
         meta_data = json.load(f)
     return np.memmap(data_path,mode="r",dtype=meta_data['dtype'],shape=tuple(meta_data['shape']))
 
