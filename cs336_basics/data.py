@@ -23,8 +23,8 @@ def valid_data_loading(x, batch_size, context_length, offset, device):
     return input_ids.long(), labels.long()
 
 def load_data_from_path(data_path, meta_path):
-    with open(meta_path, "c", encoding="utf-8") as f:
+    with open(meta_path, "r", encoding="utf-8") as f:
         meta_data = json.load(f)
-    return np.memmap(data_path,mode="r",dtype=meta_data['dtype'],shape=tuple(meta_data['shape']))
+    return np.memmap(data_path,mode="c",dtype=meta_data['dtype'],shape=tuple(meta_data['shape']))
 
 
