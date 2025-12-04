@@ -145,25 +145,32 @@ class TransformerBlock(nn.Module):
         else:
             self.norm1 = nn.Identity()
             self.norm2 = nn.Identity()
+        self.pre_norm = pre_norm
         self.mha = MHA(d_model, num_heads, use_rope=True, theta=theta, max_seq_len=max_seq_len)
         self.ffn = SwiGlu(d_model, d_ff)
         
     def forward(self,x):
         bs, seq_len = x.shape[0],x.shape[1]
         token_positions = torch.arange(0,seq_len).expand(bs,seq_len)
-        attn_out = self.mha(self.norm1(x),token_positions)
-        x = x + attn_out
-        ffn_out = self.ffn(self.norm2(x))
-        return x + ffn_out
+        if self.pre_norm:
+            attn_out = self.mha(self.norm1(x),token_positions)
+            x = x + attn_out
+            ffn_out = self.ffn(self.norm2(x))
+            return x + ffn_out
+        else:
+            attn_out = self.mha(x,token_positions)
+            x = self.norm1(x + attn_out)
+            ffn_out = self.ffn(x)
+            return self.norm2(x + ffn_out)
 
 class TransformerLM(nn.Module):
     def __init__(self, vocab_size: int, context_length: int, theta: int, num_layers: int, d_model: int, d_ff: int, num_heads: int, use_norm: bool=True, pre_norm: bool=True):
         super().__init__()
         self.embedding = Embedding(vocab_size, d_model)
         self.layers = nn.ModuleList(
-            [TransformerBlock(d_model, num_heads, d_ff,  theta, context_length) for i in range(num_layers)]
-        )
-        if use_norm:
+            [TransformerBlock(d_model, num_heads, d_ff,  theta, context_length, use_norm=use_norm, pre_norm=pre_norm) for i in range(num_layers)]
+        ) 
+        if use_norm and pre_norm:
             self.norm = RMSNorm(d_model)
         else:
             self.norm = nn.Identity()
