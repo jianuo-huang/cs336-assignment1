@@ -137,10 +137,14 @@ class MHA(nn.Module):
         return self.out_proj(attn_out)
 
 class TransformerBlock(nn.Module):
-    def __init__(self, d_model: int, num_heads: int, d_ff: int, theta: int, max_seq_len: int):
+    def __init__(self, d_model: int, num_heads: int, d_ff: int, theta: int, max_seq_len: int, use_norm: bool=True, pre_norm: bool=True):
         super().__init__()
-        self.norm1 = RMSNorm(d_model)
-        self.norm2 = RMSNorm(d_model)
+        if use_norm:
+            self.norm1 = RMSNorm(d_model)
+            self.norm2 = RMSNorm(d_model)
+        else:
+            self.norm1 = nn.Identity()
+            self.norm2 = nn.Identity()
         self.mha = MHA(d_model, num_heads, use_rope=True, theta=theta, max_seq_len=max_seq_len)
         self.ffn = SwiGlu(d_model, d_ff)
         
@@ -153,13 +157,16 @@ class TransformerBlock(nn.Module):
         return x + ffn_out
 
 class TransformerLM(nn.Module):
-    def __init__(self, vocab_size: int, context_length: int, theta: int, num_layers: int, d_model: int, d_ff: int, num_heads: int):
+    def __init__(self, vocab_size: int, context_length: int, theta: int, num_layers: int, d_model: int, d_ff: int, num_heads: int, use_norm: bool=True, pre_norm: bool=True):
         super().__init__()
         self.embedding = Embedding(vocab_size, d_model)
         self.layers = nn.ModuleList(
             [TransformerBlock(d_model, num_heads, d_ff,  theta, context_length) for i in range(num_layers)]
         )
-        self.norm = RMSNorm(d_model)
+        if use_norm:
+            self.norm = RMSNorm(d_model)
+        else:
+            self.norm = nn.Identity()
         self.vocab_proj = Linear(d_model, vocab_size)
     def forward(self, input_ids):
         x = self.embedding(input_ids)
