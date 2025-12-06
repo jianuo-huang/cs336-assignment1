@@ -91,17 +91,20 @@ class RotaryPositionalEmbedding(nn.Module):
         freqs = 1 / theta ** exponents
         positions = torch.arange(max_seq_len) 
         angle_matrix = torch.einsum('s,d -> s d', positions, freqs)
-        sin, cos = torch.sin(angle_matrix), torch.cos(angle_matrix)
+        sin, cos = torch.sin(angle_matrix).repeat_interleave(2,dim=-1), torch.cos(angle_matrix).repeat_interleave(2,dim=-1)
         self.register_buffer("sin_emb", sin,  persistent=False)
         self.register_buffer("cos_emb", cos,  persistent=False)
          
     def forward(self, x: torch.Tensor, token_positions: torch.Tensor) -> torch.Tensor:
         ## x: [... S D] token_positions: [... S]
-        sin = self.sin_emb[token_positions].repeat_interleave(2,dim=-1)
-        cos = self.cos_emb[token_positions].repeat_interleave(2,dim=-1)
-        if x.ndim == 4:
-            sin = sin.unsqueeze(1)
+        if token_positions is not None:
+            sin = self.sin_emb[token_positions]
+            cos = self.cos_emb[token_positions]
+            sin = sin.unsqueeze(1)  
             cos = cos.unsqueeze(1)
+        else:
+            sin = self.sin_emb[:x.shape[-2], :]
+            cos = self.cos_emb[:x.shape[-2], :]
         x1, x2 = x[..., 0::2], x[..., 1::2]
         x_rot = torch.stack((-x2, x1), dim=-1).flatten(-2)
         return x * cos + x_rot * sin
@@ -117,6 +120,11 @@ class MHA(nn.Module):
         if use_rope:
             self.rope = RotaryPositionalEmbedding(theta, self.d_head, max_seq_len)
         
+        mask = torch.tril(torch.ones(max_seq_len, max_seq_len))
+        mask = mask.bool()
+        mask = mask.view(1, 1, max_seq_len, max_seq_len)
+        self.register_buffer("causal_mask", mask, persistent=False)
+        
     def forward(self, x: torch.Tensor, token_positions: torch.Tensor=None):
         qkv = self.qkv_proj(x)
         q,k,v = qkv.chunk(3,dim=-1)
@@ -130,8 +138,7 @@ class MHA(nn.Module):
         if self.use_rope:
             q = self.rope(q,token_positions)
             k = self.rope(k,token_positions)
-        mask = torch.tril(torch.ones(seq_len,seq_len,device=q.device), diagonal=0)
-        mask = mask.bool()
+        mask = self.causal_mask[:, :, :seq_len, :seq_len]
         # B n_head s h_dim -> B s n_head h_dim -> B s n_head*h_dim
         attn_out = scaled_dot_product_attention(q,k,v,mask).transpose(1,2).contiguous().view(bs, seq_len, num_heads*d_head)
         return self.out_proj(attn_out)
@@ -150,8 +157,7 @@ class TransformerBlock(nn.Module):
         self.ffn = SwiGlu(d_model, d_ff)
         
     def forward(self,x):
-        bs, seq_len = x.shape[0],x.shape[1]
-        token_positions = torch.arange(0,seq_len).expand(bs,seq_len)
+        token_positions = None
         if self.pre_norm:
             attn_out = self.mha(self.norm1(x),token_positions)
             x = x + attn_out

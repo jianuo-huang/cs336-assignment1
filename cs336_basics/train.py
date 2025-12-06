@@ -123,10 +123,10 @@ def valid(model,x,batch_size,context_length,device):
             batch_size = left_batch
         input_ids, labels= valid_data_loading(x, batch_size, context_length, offset, device)
         logits = model(input_ids)
-        total_loss+=cross_entropy(logits, labels).item() * batch_size * context_length
+        total_loss+=cross_entropy(logits, labels) * batch_size * context_length
         offset+=batch_size*context_length
     model.train()
-    return (total_loss / offset)
+    return (total_loss.item() / offset)
         
 def main(config_path):
     # 读入完整的配置
