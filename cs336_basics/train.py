@@ -1,14 +1,17 @@
 from dataclasses import dataclass
 from cs336_basics.transformer import TransformerLM
 from cs336_basics.train_utils import AdamW, cross_entropy, save_checkpoint, load_checkpoint, learning_rate_schedule
-from cs336_basics.data import train_data_loading, valid_data_loading,load_data_from_path
+from cs336_basics.data import train_data_loading, valid_data_loading,load_data_from_path, MyDataset
 import numpy as np
 import numpy.typing as npt
 import torch.nn.functional as F
+from torch.utils.data import DataLoader
 import yaml
 import wandb
 import torch
 import os
+import random
+
 # 模型配置
 @dataclass
 class ModelConfig:
@@ -35,7 +38,19 @@ class TrainConfig:
     batch_size: int
     context_length: int
 
-def train(train_data: npt.NDArray, valid_data: npt.NDArray, 
+def seed_everything(seed=42):
+    # 1. Python 原生
+    random.seed(seed)
+    os.environ['PYTHONHASHSEED'] = str(seed)
+    # 2. NumPy (关键，DataLoader 若用到 numpy 会受此影响)
+    np.random.seed(seed)
+    # 3. PyTorch
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed) # 如果有多张卡
+    print(f"🔒 Global seed set to {seed}")
+
+def train(train_data: MyDataset, valid_data: MyDataset, 
           config: dict, model_config: ModelConfig, optim_config: OptimConfig, 
           train_config: TrainConfig, valid_config, lr_scheduler_config, system_config):
     
@@ -53,7 +68,6 @@ def train(train_data: npt.NDArray, valid_data: npt.NDArray,
     save_interval = system_config['save_interval']
     iters = train_config['iters']
     bs = train_config['batch_size']
-    context_len = train_config['context_length']
 
     model = TransformerLM(**model_config).to(device)
     optimizer = AdamW(model.parameters(), **optim_config)
@@ -67,6 +81,10 @@ def train(train_data: npt.NDArray, valid_data: npt.NDArray,
             print(f"Loaded checkpoint at iteration {iteration}")
             start_iteration = iteration + 1
     
+    train_loader = DataLoader(train_data, batch_size=bs, shuffle=True, drop_last=True,num_workers=4)
+    train_iter = iter(train_loader)
+    valid_loader = DataLoader(valid_data, batch_size=valid_config['batch_size'], shuffle=False,num_workers=4)
+
     model.train()
     for i in range(start_iteration, start_iteration+iters):
         if lr_scheduler_config['type'] != 'constant':
@@ -75,7 +93,14 @@ def train(train_data: npt.NDArray, valid_data: npt.NDArray,
                 param_group['lr'] = lr
             
         optimizer.zero_grad()
-        input_ids, labels = train_data_loading(train_data, bs, context_len, device)
+        try:
+            input_ids, labels = next(train_iter)
+        except StopIteration:
+            train_iter = iter(train_loader)
+            input_ids, labels = next(train_iter)
+        input_ids = input_ids.to(device, dtype=torch.long, non_blocking=True)
+        labels = labels.to(device, dtype=torch.long, non_blocking=True)
+
         logits = model(input_ids) # B S vocab_size
         loss = cross_entropy(logits, labels)
         loss.backward()
@@ -95,8 +120,8 @@ def train(train_data: npt.NDArray, valid_data: npt.NDArray,
                     )
                 else:
                     print(f"{i}\{iters}", ": ", "train:", train_loss)
-            if i % eval_interval == 0:
-                valid_loss = valid(model,valid_data, valid_config['batch_size'], valid_config['context_length'],device=device)
+            if i and i % eval_interval == 0:
+                valid_loss = valid(model,valid_loader,device=device)
                 if use_wandb:
                     wandb.log({
                         "val/loss": valid_loss
@@ -109,24 +134,20 @@ def train(train_data: npt.NDArray, valid_data: npt.NDArray,
         wandb.finish()
 
 @torch.no_grad()
-def valid(model,x,batch_size,context_length,device):
+def valid(model,dataloader,device):
     model.eval()
-    total_loss = 0
-    offset = 0
-    full_size = len(x)-1 
-    while True:
-        left_size = full_size - offset
-        left_batch = left_size // context_length
-        if left_batch == 0:
-            break
-        elif left_batch < batch_size:
-            batch_size = left_batch
-        input_ids, labels= valid_data_loading(x, batch_size, context_length, offset, device)
-        logits = model(input_ids)
-        total_loss+=cross_entropy(logits, labels) * batch_size * context_length
-        offset+=batch_size*context_length
+    total_loss = 0.0
+    total_tokens = 0
+    for inputs, labels in dataloader:
+        inputs = inputs.to(device, dtype=torch.long, non_blocking=True)
+        labels = labels.to(device, dtype=torch.long, non_blocking=True)
+        logits = model(inputs)
+        loss = cross_entropy(logits, labels)
+        num_tokens = inputs.numel()
+        total_loss+=loss.item() * num_tokens
+        total_tokens+=num_tokens
     model.train()
-    return (total_loss.item() / offset)
+    return (total_loss / total_tokens)
         
 def main(config_path):
     # 读入完整的配置
@@ -139,9 +160,10 @@ def main(config_path):
     valid_config = config['valid']
     lr_scheduler_config = config['lr_scheduler']
     # 构造data
-    train_data = load_data_from_path(train_config['data_path'], train_config['meta_path'])
-    valid_data = load_data_from_path(valid_config['data_path'], valid_config['meta_path'])
-    train(torch.from_numpy(train_data), valid_data, config, model_config, optim_config, train_config, valid_config, lr_scheduler_config, system_config=system_config)
+    seed_everything(system_config['seed'])
+    train_data = MyDataset(train_config['data_path'], train_config['meta_path'], train_config['context_length'])
+    valid_data = MyDataset(valid_config['data_path'], valid_config['meta_path'], valid_config['context_length'])
+    train(train_data, valid_data, config, model_config, optim_config, train_config, valid_config, lr_scheduler_config, system_config=system_config)
 
 if __name__ == "__main__":
     main("/home/huangjianuo-20250903/assignment1-basics/cs336_basics/train.yaml")

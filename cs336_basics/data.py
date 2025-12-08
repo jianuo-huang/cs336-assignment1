@@ -18,9 +18,9 @@ def train_data_loading(x, batch_size, context_length, device):
 
 def valid_data_loading(x, batch_size, context_length, offset, device):
     mini_batch_size = batch_size * context_length
-    input_ids = torch.tensor(x[offset:offset+mini_batch_size],device=device).reshape(batch_size, context_length)
-    labels = torch.tensor(x[offset+1:offset+mini_batch_size+1],device=device).reshape(batch_size, context_length)
-    return input_ids.long(), labels.long()
+    input_ids = torch.tensor(x[offset:offset+mini_batch_size]).reshape(batch_size, context_length)
+    labels = torch.tensor(x[offset+1:offset+mini_batch_size+1]).reshape(batch_size, context_length)
+    return input_ids.to(device, dtype=torch.long, non_blocking=True), labels.to(device, dtype=torch.long, non_blocking=True)
 
 def load_data_from_path(data_path, meta_path):
     with open(meta_path, "r", encoding="utf-8") as f:
@@ -28,3 +28,19 @@ def load_data_from_path(data_path, meta_path):
     return np.memmap(data_path,mode="c",dtype=meta_data['dtype'],shape=tuple(meta_data['shape']))
 
 
+class MyDataset(torch.utils.data.Dataset): 
+    def __init__(self, data_path, meta_path, context_length):
+        super().__init__()
+        self.data = load_data_from_path(data_path, meta_path) 
+        self.context_length = context_length
+
+    def __len__(self):
+        return (len(self.data) - 1) // self.context_length
+
+    def __getitem__(self, block_idx):
+        idx = block_idx * self.context_length
+        chunk = self.data[idx : idx + self.context_length + 1]
+        chunk = torch.from_numpy(chunk.astype(np.int64))
+        input_ids = chunk[:-1]
+        labels = chunk[1:]
+        return input_ids, labels
