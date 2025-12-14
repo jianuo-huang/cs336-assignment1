@@ -10,7 +10,13 @@ def softmax(x: torch.Tensor, dim:int) -> torch.Tensor:
     exp_x = torch.exp(x)
     ratio = 1 / torch.sum(exp_x, dim=dim, keepdim=True)
     return (exp_x * ratio).to(in_dtype)
-    
+
+def silu(x: torch.Tensor):
+    return x * torch.sigmoid(x)
+
+def relu(x: torch.Tensor):
+    return x.clamp(min=0)
+
 def scaled_dot_product_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     """
     param q, k: b, ..., s, d_k
@@ -74,14 +80,22 @@ class SwiGlu(nn.Module):
         self.up1 = Linear(d_in, d_ff, dtype)
         self.up2 = Linear(d_in, d_ff, dtype)
         self.down = Linear(d_ff, d_in, dtype)
-
-    def SiLU(self, x: torch.Tensor):
-        return x * torch.sigmoid(x)
    
     def forward(self, x: torch.Tensor):
         x_up1 = self.up1(x)
         x_up2 = self.up2(x)
-        return self.down(self.SiLU(x_up1) * x_up2)
+        return self.down(silu(x_up1) * x_up2)
+
+class Silu(nn.Module):
+    def __init__(self, d_in: int, d_ff: int, dtype=None):
+        super().__init__()
+        self.up = Linear(d_in, d_ff, dtype)
+        self.down = Linear(d_ff, d_in, dtype)
+   
+    def forward(self, x: torch.Tensor):
+        x_up = self.up(x)
+        return self.down(silu(x_up))
+
         
 class RotaryPositionalEmbedding(nn.Module):
     def __init__(self, theta: float, d_k: int, max_seq_len: int):
@@ -110,13 +124,19 @@ class RotaryPositionalEmbedding(nn.Module):
         return x * cos + x_rot * sin
 
 class MHA(nn.Module):
-    def __init__(self, d_model: int, num_heads: int, use_rope: bool=False, theta: int=0, max_seq_len: int=0):
+    def __init__(self, d_model: int, num_heads: int, use_rope: bool=False, theta: int=0, max_seq_len: int=0, elementwise_gate: bool=False, headwise_gate: bool=False):
         super().__init__()
         self.num_heads = num_heads
         self.d_head = d_model // num_heads
         self.use_rope = use_rope
         self.qkv_proj = Linear(d_model, d_model*3)
         self.out_proj = Linear(d_model, d_model)
+        self.elementwise_gate = elementwise_gate
+        self.headwise_gate = headwise_gate
+        if elementwise_gate:
+            self.attn_gate = Linear(d_model, d_model)
+        elif headwise_gate:
+            self.attn_gate = Linear(d_model, num_heads)
         if use_rope:
             self.rope = RotaryPositionalEmbedding(theta, self.d_head, max_seq_len)
         
@@ -139,12 +159,21 @@ class MHA(nn.Module):
             q = self.rope(q,token_positions)
             k = self.rope(k,token_positions)
         mask = self.causal_mask[:, :, :seq_len, :seq_len]
+        if self.elementwise_gate:
+            gate_score = self.attn_gate(x).reshape(bs,seq_len, self.num_heads, d_head).transpose(1,2).contiguous() # B S D -> B n_head S d_head
+            gate_score = torch.sigmoid(gate_score)
+        elif self.headwise_gate:
+            gate_score = self.attn_gate(x).reshape(bs,seq_len, self.num_heads).transpose(1,2).contiguous() # B S D -> B n_head S
+            gate_score = torch.sigmoid(gate_score).unsqueeze(-1).expand(-1,-1,-1,d_head) # B n_head S -> B n_head S d_head
         # B n_head s h_dim -> B s n_head h_dim -> B s n_head*h_dim
-        attn_out = scaled_dot_product_attention(q,k,v,mask).transpose(1,2).contiguous().view(bs, seq_len, num_heads*d_head)
+        attn_out = scaled_dot_product_attention(q,k,v,mask)
+        if self.elementwise_gate or self.headwise_gate:
+            attn_out = attn_out * gate_score
+        attn_out = attn_out.transpose(1,2).contiguous().view(bs, seq_len, num_heads*d_head)
         return self.out_proj(attn_out)
 
 class TransformerBlock(nn.Module):
-    def __init__(self, d_model: int, num_heads: int, d_ff: int, theta: int, max_seq_len: int, use_norm: bool=True, pre_norm: bool=True):
+    def __init__(self, d_model: int, num_heads: int, d_ff: int, theta: int, max_seq_len: int, use_rope: bool=True,use_norm: bool=True, pre_norm: bool=True, ffn_type:str="swiglu", elementwise_gate: bool=False, headwise_gate: bool=False):
         super().__init__()
         if use_norm:
             self.norm1 = RMSNorm(d_model)
@@ -153,9 +182,11 @@ class TransformerBlock(nn.Module):
             self.norm1 = nn.Identity()
             self.norm2 = nn.Identity()
         self.pre_norm = pre_norm
-        self.mha = MHA(d_model, num_heads, use_rope=True, theta=theta, max_seq_len=max_seq_len)
-        self.ffn = SwiGlu(d_model, d_ff)
-        
+        self.mha = MHA(d_model, num_heads, use_rope=use_rope, theta=theta, max_seq_len=max_seq_len, elementwise_gate=elementwise_gate, headwise_gate=headwise_gate)
+        if ffn_type == "swiglu":
+            self.ffn = SwiGlu(d_model, d_ff) 
+        elif ffn_type == "silu":
+            self.ffn = Silu(d_model, d_ff)
     def forward(self,x):
         token_positions = None
         if self.pre_norm:
@@ -170,17 +201,18 @@ class TransformerBlock(nn.Module):
             return self.norm2(x + ffn_out)
 
 class TransformerLM(nn.Module):
-    def __init__(self, vocab_size: int, context_length: int, theta: int, num_layers: int, d_model: int, d_ff: int, num_heads: int, use_norm: bool=True, pre_norm: bool=True):
+    def __init__(self, vocab_size: int, context_length: int, theta: int, num_layers: int, d_model: int, d_ff: int, num_heads: int, use_rope:bool=True,use_norm: bool=True, pre_norm: bool=True, ffn_type: str="swiglu", elementwise_gate: bool=False, headwise_gate: bool=False):
         super().__init__()
         self.embedding = Embedding(vocab_size, d_model)
         self.layers = nn.ModuleList(
-            [TransformerBlock(d_model, num_heads, d_ff,  theta, context_length, use_norm=use_norm, pre_norm=pre_norm) for i in range(num_layers)]
+            [TransformerBlock(d_model, num_heads, d_ff,  theta, context_length, use_rope=use_rope,use_norm=use_norm, pre_norm=pre_norm, ffn_type=ffn_type, elementwise_gate=elementwise_gate, headwise_gate=headwise_gate) for i in range(num_layers)]
         ) 
         if use_norm and pre_norm:
             self.norm = RMSNorm(d_model)
         else:
             self.norm = nn.Identity()
         self.vocab_proj = Linear(d_model, vocab_size)
+        print(self.count_parameters() / 1024 / 1024, "M parameters")
     def forward(self, input_ids):
         x = self.embedding(input_ids)
         for block in self.layers:
@@ -197,9 +229,28 @@ class TransformerLM(nn.Module):
             if next_token == end_token_id:
                 break
         return x
-        
-        
-        
+    def count_parameters(self):
+        return sum(p.numel() for p in self.parameters())
+    
+if __name__ == "__main__":
+    model_config = {
+        "vocab_size": 10000,
+        "context_length": 256,
+        "theta": 10000,
+        "num_layers": 12,
+        "num_heads": 12,
+        "d_model": 768,
+        "d_ff": 2048,
+        "use_norm": True,
+        "pre_norm": True,
+        "use_rope": True,
+        "ffn_type": "swiglu",
+        "elementwise_gate": False,
+        "headwise_gate": True
+    }
+    model = TransformerLM(**model_config)
+    print(model.count_parameters() / 1024 / 1024)
+    
         
         
         
