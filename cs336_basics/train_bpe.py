@@ -12,17 +12,11 @@ class MaxHeapItem:
     def __init__(self, freq, pair):
         self.freq = freq
         self.pair = pair
-
     def __lt__(self, other):
-        # 1. 频率不同：频率高的优先
-        # 我们希望 pop 出频率大的，而 heapq 是最小堆（pop 出"小"的）
-        # 所以如果 self 频率大，我们要返回 True（装作自己很小）
+        # 我们希望 pop 出频率最高、字典序最大的元素
+        # heapq 是最小堆，所以如果 self 比 other "小"（更优先），返回 True
         if self.freq != other.freq:
             return self.freq > other.freq
-        # 2. 频率相同：字典序大的优先 (Tie-breaking: Lexicographically Last)
-        # 参考答案倾向于选字典序大的（比如 'z' 排在 'a' 前面）
-        # 我们希望 pop 出字典序大的
-        # 所以如果 self 字典序大，我们要返回 True（装作自己很小）
         return self.pair > other.pair
 
 def find_chunk_boundaries(
@@ -187,8 +181,10 @@ def train_bpe(input_path: str, vocab_size: int, special_tokens: list[str]=None):
                 continue # 跳过过期的条目
             bp_to_merge = item.pair
             break
+        
         if bp_to_merge is None:
             break
+
         ## 在vocab中添加新的token，merges中添加合并的两个token
         vocab[len(vocab)] = b''.join(bp_to_merge)
         merges.append(bp_to_merge)
@@ -223,10 +219,8 @@ def train_bpe(input_path: str, vocab_size: int, special_tokens: list[str]=None):
                     del bp_freqs[bp]
                 else:
                     heapq.heappush(heap, MaxHeapItem(bp_freqs[bp], bp))
-        if len(heap) > len(bp_freqs) * 2:
-            heap = [MaxHeapItem(freq, bp) for bp, freq in bp_freqs.items()]
-            heapq.heapify(heap)
-            bp_of_word[bp_to_merge] = set()
+        
+        bp_of_word[bp_to_merge] = set()
         if len(vocab) >= vocab_size:
             break
     pbar.close()
@@ -241,5 +235,3 @@ if __name__ == '__main__':
     import pickle
     with open('/home/huangjianuo-20250903/assignment1-basics/cs336_basics/weight/tokenizer/test.pkl','wb') as f:
         pickle.dump((vocab, merges), f)
-
-    
