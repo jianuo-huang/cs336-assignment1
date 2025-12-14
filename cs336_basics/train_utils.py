@@ -24,6 +24,8 @@ def learning_rate_schedule(t, lr_max, lr_min, T_warm, T_cos, **kwargs):
     return lr
 
 def gradient_clipping(params, max_norm, eps=1e-6):
+    if not isinstance(params, list):
+        params = list(params)
     sum_of_square = 0
     for p in params:
         if p.grad is None:
@@ -37,8 +39,8 @@ def gradient_clipping(params, max_norm, eps=1e-6):
             if p.grad is None:
                 continue
             g = p.grad.data
-            p.grad.data = g / norm * max_norm
-    return params
+            p.grad.data = g / (norm + eps) * max_norm
+    return norm
     
 def save_checkpoint(model, optimizer, iteration, out):
     model_weight = model.state_dict()

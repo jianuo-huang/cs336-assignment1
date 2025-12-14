@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from cs336_basics.transformer import TransformerLM
-from cs336_basics.train_utils import AdamW, cross_entropy, save_checkpoint, load_checkpoint, learning_rate_schedule
-from cs336_basics.data import train_data_loading, valid_data_loading,load_data_from_path, MyDataset
+from cs336_basics.train_utils import AdamW, cross_entropy, save_checkpoint, load_checkpoint, learning_rate_schedule, gradient_clipping
+from cs336_basics.data import  MyDataset
 import numpy as np
 import numpy.typing as npt
 import torch.nn.functional as F
@@ -70,6 +70,7 @@ def train(train_data: MyDataset, valid_data: MyDataset,
     bs = train_config['batch_size']
 
     model = TransformerLM(**model_config).to(device)
+    model = torch.compile(model)
     optimizer = AdamW(model.parameters(), **optim_config)
 
     start_iteration = 0
@@ -104,6 +105,9 @@ def train(train_data: MyDataset, valid_data: MyDataset,
         logits = model(input_ids) # B S vocab_size
         loss = cross_entropy(logits, labels)
         loss.backward()
+        grad_norm = 0.0
+        if train_config['grad_clip'] is not None:
+           grad_norm = gradient_clipping(model.parameters(), train_config['grad_clip'])
         optimizer.step()
         if i % save_interval == 0:
             out_path = os.path.join(system_config['out_dir'], f"step_{i}.pkl")
@@ -115,6 +119,7 @@ def train(train_data: MyDataset, valid_data: MyDataset,
                     wandb.log({
                         "train/loss": train_loss,
                         "train/lr": optimizer.param_groups[0]['lr'],
+                        "train/grad_norm": grad_norm,
                     },
                     step=i
                     )
